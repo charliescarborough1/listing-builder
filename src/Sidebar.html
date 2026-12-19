@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <style>
+    body { font-family: Arial, sans-serif; font-size: 13px; padding: 12px; color: #202124; }
+    label { display: block; font-weight: bold; margin-top: 12px; }
+    select, textarea, input[type=file], input[type=text] { width: 100%; box-sizing: border-box; margin-top: 4px; font-size: 13px; }
+    textarea { padding: 6px; }
+    button { margin-top: 12px; padding: 12px; width: 100%; background: #1a73e8; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; }
+    button:disabled { background: #9aa0a6; cursor: default; }
+    button.copy { background: #5f6368; padding: 10px; margin-top: 6px; }
+    textarea, input[type=text], select { font-size: 16px; } /* stops iPhone zooming in on tap */
+    #thumbs img { width: 60px; height: 60px; object-fit: cover; margin: 6px 6px 0 0; border-radius: 3px; }
+    #status { margin-top: 10px; color: #5f6368; }
+    #status.err { color: #c5221f; }
+    .count { font-weight: normal; color: #5f6368; font-size: 12px; }
+    .count.over { color: #c5221f; font-weight: bold; }
+    .note { display: none; margin-top: 12px; padding: 8px; background: #fef7e0; border-radius: 4px; }
+    #result { display: none; border-top: 1px solid #dadce0; margin-top: 14px; }
+  </style>
+</head>
+<body>
+  <label for="itemType">Category</label>
+  <select id="itemType">
+    <option>Tops & shirts</option>
+    <option>Sweaters & knits</option>
+    <option>Dresses & skirts</option>
+    <option>Jeans & pants</option>
+    <option>Outerwear</option>
+    <option>Activewear</option>
+    <option>Shoes</option>
+    <option>Bags & accessories</option>
+    <option>Baby & kids clothes</option>
+    <option>Home decor</option>
+    <option>Books</option>
+    <option>Other</option>
+  </select>
+
+  <label for="marketplace">Marketplace</label>
+  <select id="marketplace">
+    <option>Vinted</option>
+    <option>Poshmark</option>
+    <option>eBay</option>
+    <option>Generic</option>
+  </select>
+
+  <label for="style">Listing style</label>
+  <select id="style">
+    <option value="Detailed">Detailed (features, uses, keywords)</option>
+    <option value="Simple">Short & simple</option>
+  </select>
+
+  <div id="clothingFields">
+    <label for="brand">Brand (optional)</label>
+    <input type="text" id="brand" placeholder="Leave blank to read from the tag">
+
+    <label for="size" id="sizeLabel">Size (optional)</label>
+    <input type="text" id="size" placeholder="e.g. M, 8, 28x30">
+  </div>
+
+  <label for="photos">Photos (up to 6)</label>
+  <input type="file" id="photos" accept="image/jpeg,image/png,image/webp" multiple>
+  <div id="thumbs"></div>
+
+  <label for="notes">Notes (optional)</label>
+  <textarea id="notes" rows="3" placeholder="e.g. pit to pit 20in, length 26in, small mark on cuff, worn twice"></textarea>
+
+  <button id="go" onclick="generate()">Generate listing</button>
+  <div id="status"></div>
+
+  <div id="result">
+    <div id="claudeNotes" class="note"></div>
+
+    <label for="title">Title <span class="count" id="titleCount"></span></label>
+    <textarea id="title" rows="2"></textarea>
+    <button class="copy" onclick="copyText(this, val('title'))">Copy title</button>
+
+    <label for="description">Description <span class="count" id="descriptionCount"></span></label>
+    <textarea id="description" rows="14"></textarea>
+    <button class="copy" onclick="copyText(this, val('description'))">Copy description</button>
+
+    <label for="condition">Condition</label>
+    <textarea id="condition" rows="1"></textarea>
+    <button class="copy" onclick="copyText(this, val('condition'))">Copy condition</button>
+
+    <button onclick="copyText(this, val('title') + '\n\n' + val('description'))">Copy title + description</button>
+  </div>
+
+  <script>
+    const MAX_DIM = 1568;   // Claude's recommended max image edge
+    const MAX_PHOTOS = 6;
+    let images = [];
+
+    // Books don't need brand/size; swap the hint text too.
+    document.getElementById('itemType').addEventListener('change', updateFields);
+    const FIELD_TEXT = {
+      'Books':               { size: '', notes: 'e.g. first edition, slight crease on spine, never read' },
+      'Baby & kids clothes': { size: 'e.g. 0-3M, 6-9M, 2T, Kids 6', notes: 'e.g. lot of 5 sleepers, worn once, small stain on one' },
+      'Home decor':          { size: 'e.g. 10in tall, 16x20in frame', notes: 'e.g. ceramic, no chips, from a smoke-free home' }
+    };
+    function updateFields() {
+      const type = document.getElementById('itemType').value;
+      const isBook = type === 'Books';
+      const isDecor = type === 'Home decor';
+      const text = FIELD_TEXT[type] || { size: 'e.g. M, 8, 28x30', notes: 'e.g. pit to pit 20in, length 26in, small mark on cuff, worn twice' };
+      document.getElementById('clothingFields').style.display = isBook ? 'none' : 'block';
+      document.getElementById('sizeLabel').textContent = isDecor ? 'Dimensions (optional)' : 'Size (optional)';
+      document.getElementById('size').placeholder = text.size;
+      document.getElementById('notes').placeholder = text.notes;
+      if (isBook) {
+        document.getElementById('brand').value = '';
+        document.getElementById('size').value = '';
+      }
+    }
+
+    document.getElementById('photos').addEventListener('change', async function (e) {
+      const files = Array.from(e.target.files).slice(0, MAX_PHOTOS);
+      const thumbs = document.getElementById('thumbs');
+      images = [];
+      thumbs.innerHTML = '';
+      setStatus('');
+      for (const f of files) {
+        try {
+          const img = await resizeToJpeg(f);
+          images.push(img);
+          const t = document.createElement('img');
+          t.src = 'data:image/jpeg;base64,' + img.data;
+          thumbs.appendChild(t);
+        } catch (err) {
+          setStatus('Could not read ' + f.name + ' (HEIC photos need converting to JPG first).', true);
+        }
+      }
+    });
+
+    function resizeToJpeg(file) {
+      return new Promise(function (resolve, reject) {
+        const reader = new FileReader();
+        reader.onload = function () {
+          const img = new Image();
+          img.onload = function () {
+            const scale = Math.min(1, MAX_DIM / Math.max(img.width, img.height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+            resolve({
+              name: file.name.replace(/\.[^.]+$/, '') + '.jpg',
+              mimeType: 'image/jpeg',
+              data: dataUrl.split(',')[1]
+            });
+          };
+          img.onerror = reject;
+          img.src = reader.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function generate() {
+      if (!images.length) { setStatus('Add at least one photo.', true); return; }
+      const btn = document.getElementById('go');
+      btn.disabled = true;
+      setStatus('Asking Claude…');
+      google.script.run
+        .withSuccessHandler(function (listing) {
+          document.getElementById('title').value = listing.title || '';
+          document.getElementById('description').value = listing.description || '';
+          document.getElementById('condition').value = listing.condition || '';
+          const noteEl = document.getElementById('claudeNotes');
+          noteEl.textContent = listing.notes ? 'Note: ' + listing.notes : '';
+          noteEl.style.display = listing.notes ? 'block' : 'none';
+          updateCounts();
+          document.getElementById('result').style.display = 'block';
+          setStatus('Done — saved to the Listings tab.');
+          btn.disabled = false;
+        })
+        .withFailureHandler(function (err) {
+          setStatus(err.message || String(err), true);
+          btn.disabled = false;
+        })
+        .generateListing({
+          itemType: document.getElementById('itemType').value,
+          marketplace: document.getElementById('marketplace').value,
+          style: document.getElementById('style').value,
+          brand: document.getElementById('brand').value.trim(),
+          size: document.getElementById('size').value.trim(),
+          notes: document.getElementById('notes').value.trim(),
+          images: images
+        });
+    }
+
+    function val(id) { return document.getElementById(id).value; }
+
+    // Live character counts (title 100 max, description 2,000 max).
+    const LIMITS = { title: 100, description: 2000 };
+    function updateCounts() {
+      Object.keys(LIMITS).forEach(function (id) {
+        const n = val(id).length;
+        const el = document.getElementById(id + 'Count');
+        el.textContent = n + ' / ' + LIMITS[id];
+        el.className = 'count' + (n > LIMITS[id] ? ' over' : '');
+      });
+    }
+    document.getElementById('title').addEventListener('input', updateCounts);
+    document.getElementById('description').addEventListener('input', updateCounts);
+
+    // Tries the modern clipboard API first, then falls back to a hidden
+    // textarea + execCommand (works in Apps Script iframes and on iPhone).
+    async function copyText(btn, text) {
+      let ok = false;
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        }
+      } catch (e) { /* fall through to fallback */ }
+      if (!ok) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        document.body.removeChild(ta);
+      }
+      const label = btn.textContent;
+      btn.textContent = ok ? 'Copied ✓' : 'Copy failed — press and hold the text to copy';
+      setTimeout(function () { btn.textContent = label; }, 1500);
+    }
+
+    function setStatus(msg, isErr) {
+      const s = document.getElementById('status');
+      s.textContent = msg;
+      s.className = isErr ? 'err' : '';
+    }
+  </script>
+</body>
+</html>
